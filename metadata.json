@@ -1,0 +1,6 @@
+{
+  "name": "Clifton Super Mart",
+  "description": "Supermarket management web application for Karachi retail operations with role-based access, PKR billing, inventory tracking, stock purchases, and reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

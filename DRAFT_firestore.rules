@@ -1,0 +1,457 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdminEmail() {
+      return isVerified() && request.auth.token.email == 'bba2311402@szabist.pk';
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasRole(roleName) {
+      return isVerified()
+        && exists(userDocPath(request.auth.uid))
+        && get(userDocPath(request.auth.uid)).data.role == roleName;
+    }
+
+    function isManager() {
+      return isAdminEmail() || hasRole('manager');
+    }
+
+    function isCashier() {
+      return hasRole('cashier');
+    }
+
+    function isStockManager() {
+      return hasRole('stock_manager');
+    }
+
+    function isStaff() {
+      return isManager() || isCashier() || isStockManager();
+    }
+
+    function isNonNegNumber(val) {
+      return val is number && val >= 0 && val <= 1000000000;
+    }
+
+    function isPosNumber(val) {
+      return val is number && val > 0 && val <= 1000000000;
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isIsoMonth(val) {
+      return val is string && val.size() == 7 && val.matches('^[0-9]{4}-[0-9]{2}$');
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == expectedUid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['manager', 'cashier', 'stock_manager', 'pending']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, docId) {
+      return data.keys().hasAll([
+          'productId', 'name', 'category', 'barcode', 'unit',
+          'purchasePrice', 'sellingPrice', 'quantity', 'minStock',
+          'expiryDate', 'supplierId', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'name', 'category', 'barcode', 'unit',
+          'purchasePrice', 'sellingPrice', 'quantity', 'minStock',
+          'expiryDate', 'supplierId', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.productId is string && data.productId == docId
+        && data.productId.size() >= 2 && data.productId.size() <= 32
+        && data.productId.matches('^[A-Za-z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.category in [
+          'Grains & Staples', 'Oil & Ghee', 'Spices & Masala',
+          'Dairy & Eggs', 'Beverages', 'Snacks & Bakery',
+          'Personal Care', 'Household', 'Produce'
+        ]
+        && data.barcode is string && data.barcode.size() >= 4 && data.barcode.size() <= 40
+        && data.barcode.matches('^[A-Za-z0-9\\-]+$')
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
+        && isNonNegNumber(data.purchasePrice)
+        && isNonNegNumber(data.sellingPrice)
+        && isNonNegNumber(data.quantity)
+        && isNonNegNumber(data.minStock)
+        && isIsoDate(data.expiryDate)
+        && data.supplierId is string && data.supplierId.size() <= 64
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, docId) {
+      return data.keys().hasAll([
+          'customerId', 'name', 'phone', 'email', 'address',
+          'totalSpent', 'visits', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'customerId', 'name', 'phone', 'email', 'address',
+          'totalSpent', 'visits', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.customerId is string && data.customerId == docId && isValidId(data.customerId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24
+        && data.email is string && data.email.size() <= 160
+        && data.address is string && data.address.size() <= 200
+        && isNonNegNumber(data.totalSpent)
+        && isNonNegNumber(data.visits)
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data, docId) {
+      return data.keys().hasAll([
+          'supplierId', 'companyName', 'contactPerson', 'phone',
+          'email', 'address', 'category', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'supplierId', 'companyName', 'contactPerson', 'phone',
+          'email', 'address', 'category', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.supplierId is string && data.supplierId == docId && isValidId(data.supplierId)
+        && data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 120
+        && data.contactPerson is string && data.contactPerson.size() >= 2 && data.contactPerson.size() <= 100
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24
+        && data.email is string && data.email.size() <= 160
+        && data.address is string && data.address.size() <= 200
+        && data.category is string && data.category.size() <= 60
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(data, docId) {
+      return data.keys().hasAll([
+          'employeeId', 'fullName', 'email', 'phone', 'role',
+          'shift', 'salary', 'status', 'joinedDate',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'employeeId', 'fullName', 'email', 'phone', 'role',
+          'shift', 'salary', 'status', 'joinedDate',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.employeeId is string && data.employeeId == docId && isValidId(data.employeeId)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24
+        && data.role in ['manager', 'cashier', 'stock_manager']
+        && data.shift in ['Morning', 'Evening', 'Full Day']
+        && isNonNegNumber(data.salary)
+        && data.status in ['Active', 'Inactive']
+        && isIsoDate(data.joinedDate)
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSale(data) {
+      return data.keys().hasAll([
+          'invoiceNumber', 'cashierUid', 'cashierName', 'customerId', 'customerName',
+          'items', 'itemCount', 'subtotal', 'discount', 'total', 'estimatedProfit',
+          'paymentMethod', 'amountTendered', 'changeDue',
+          'saleDate', 'saleMonth', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'invoiceNumber', 'cashierUid', 'cashierName', 'customerId', 'customerName',
+          'items', 'itemCount', 'subtotal', 'discount', 'total', 'estimatedProfit',
+          'paymentMethod', 'amountTendered', 'changeDue',
+          'saleDate', 'saleMonth', 'createdAt'
+        ])
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 3 && data.invoiceNumber.size() <= 40
+        && data.invoiceNumber.matches('^[A-Za-z0-9_\\-]+$')
+        && data.cashierUid is string && isValidId(data.cashierUid)
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 100
+        && data.customerId is string && data.customerId.size() <= 64
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
+        && data.items[0] is map
+        && isPosNumber(data.itemCount)
+        && isNonNegNumber(data.subtotal)
+        && isNonNegNumber(data.discount)
+        && data.discount <= data.subtotal
+        && isNonNegNumber(data.total)
+        && data.estimatedProfit is number && data.estimatedProfit >= -100000000 && data.estimatedProfit <= 100000000
+        && data.paymentMethod in ['Cash', 'Card', 'Easypaisa', 'JazzCash', 'Bank Transfer']
+        && isNonNegNumber(data.amountTendered)
+        && isNonNegNumber(data.changeDue)
+        && isIsoDate(data.saleDate)
+        && isIsoMonth(data.saleMonth)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPurchase(data) {
+      return data.keys().hasAll([
+          'purchaseNumber', 'supplierId', 'supplierName', 'productId', 'productName',
+          'quantity', 'unitCost', 'totalCost', 'expiryDate',
+          'recordedByUid', 'recordedByName', 'purchaseDate', 'purchaseMonth',
+          'notes', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'purchaseNumber', 'supplierId', 'supplierName', 'productId', 'productName',
+          'quantity', 'unitCost', 'totalCost', 'expiryDate',
+          'recordedByUid', 'recordedByName', 'purchaseDate', 'purchaseMonth',
+          'notes', 'createdAt'
+        ])
+        && data.purchaseNumber is string && data.purchaseNumber.size() >= 3 && data.purchaseNumber.size() <= 40
+        && data.purchaseNumber.matches('^[A-Za-z0-9_\\-]+$')
+        && data.supplierId is string && data.supplierId.size() >= 1 && data.supplierId.size() <= 64
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
+        && data.productId is string && data.productId.size() >= 2 && data.productId.size() <= 32
+        && data.productId.matches('^[A-Za-z0-9_\\-]+$')
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120
+        && isPosNumber(data.quantity)
+        && isNonNegNumber(data.unitCost)
+        && isNonNegNumber(data.totalCost)
+        && isIsoDate(data.expiryDate)
+        && data.recordedByUid is string && isValidId(data.recordedByUid)
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 100
+        && isIsoDate(data.purchaseDate)
+        && isIsoMonth(data.purchaseMonth)
+        && data.notes is string && data.notes.size() <= 240
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStoreMeta(data) {
+      return data.keys().hasAll(['seeded', 'seededBy', 'seededAt'])
+        && data.keys().hasOnly(['seeded', 'seededBy', 'seededAt'])
+        && data.seeded is bool
+        && data.seededBy is string && isValidId(data.seededBy)
+        && data.seededAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Users (PII isolated to owner or manager)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isManager());
+      allow list: if isManager();
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isAdminEmail() && request.auth.uid == userId && incoming().role == 'manager')
+          || (request.auth.uid == userId && incoming().role == 'pending')
+          || isManager()
+        );
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isManager() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']))
+          || (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isManager();
+    }
+
+    // Products (ID is Product ID; prevents duplicate SKUs)
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isVerified()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isManager() || isStockManager());
+      allow update: if isVerified()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().productId == existing().productId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Manager / Stock Manager full product edit
+          ((isManager() || isStockManager()) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'barcode', 'unit', 'purchasePrice', 'sellingPrice',
+            'quantity', 'minStock', 'expiryDate', 'supplierId', 'updatedAt'
+          ]))
+          // Action 2: Cashier sale stock deduction only (quantity can only decrease)
+          || (isCashier()
+            && incoming().quantity <= existing().quantity
+            && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']))
+        );
+      allow delete: if isValidId(productId) && isManager();
+    }
+
+    // Customers (PII restricted to Manager & Cashier who handle billing)
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (isManager() || isCashier());
+      allow list: if isManager() || isCashier();
+      allow create: if isVerified()
+        && isValidId(customerId)
+        && isValidCustomer(incoming(), customerId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isManager() || isCashier());
+      allow update: if isVerified()
+        && isValidId(customerId)
+        && isValidCustomer(incoming(), customerId)
+        && incoming().customerId == existing().customerId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isManager() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'email', 'address', 'totalSpent', 'visits', 'updatedAt'
+          ]))
+          || (isCashier()
+            && incoming().totalSpent >= existing().totalSpent
+            && incoming().visits >= existing().visits
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalSpent', 'visits', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(customerId) && isManager();
+    }
+
+    // Suppliers
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isVerified()
+        && isValidId(supplierId)
+        && isValidSupplier(incoming(), supplierId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isManager() || isStockManager());
+      allow update: if isVerified()
+        && isValidId(supplierId)
+        && isValidSupplier(incoming(), supplierId)
+        && incoming().supplierId == existing().supplierId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isManager() || isStockManager())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'contactPerson', 'phone', 'email', 'address', 'category', 'updatedAt'
+        ]);
+      allow delete: if isValidId(supplierId) && isManager();
+    }
+
+    // Employees (PII & salaries isolated strictly to Manager)
+    match /employees/{employeeId} {
+      allow get: if isValidId(employeeId) && isManager();
+      allow list: if isManager();
+      allow create: if isVerified()
+        && isValidId(employeeId)
+        && isValidEmployee(incoming(), employeeId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isManager();
+      allow update: if isVerified()
+        && isValidId(employeeId)
+        && isValidEmployee(incoming(), employeeId)
+        && incoming().employeeId == existing().employeeId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isManager()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'email', 'phone', 'role', 'shift', 'salary', 'status', 'joinedDate', 'updatedAt'
+        ]);
+      allow delete: if isValidId(employeeId) && isManager();
+    }
+
+    // Sales Invoices (immutable after creation)
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isVerified()
+        && isValidId(saleId)
+        && isValidSale(incoming())
+        && incoming().cashierUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (isManager() || isCashier());
+      allow update: if false;
+      allow delete: if isValidId(saleId) && isManager();
+    }
+
+    // Stock Purchases (immutable ledger entries linked to existing products)
+    match /purchases/{purchaseId} {
+      allow get: if isValidId(purchaseId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isVerified()
+        && isValidId(purchaseId)
+        && isValidPurchase(incoming())
+        && incoming().recordedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/products/$(incoming().productId))
+        && (isManager() || isStockManager());
+      allow update: if false;
+      allow delete: if isValidId(purchaseId) && isManager();
+    }
+
+    // Store Meta (one-time seed sentinel)
+    match /meta/{docId} {
+      allow get: if isValidId(docId) && isStaff();
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(docId)
+        && isValidStoreMeta(incoming())
+        && incoming().seededBy == request.auth.uid
+        && incoming().seededAt == request.time
+        && isManager();
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
